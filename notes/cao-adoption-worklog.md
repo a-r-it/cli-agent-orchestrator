@@ -131,3 +131,66 @@ globally visible to all agents, not per-profile scoped — check `docs/skills.md
 2. Read `docs/` (tmux, codex-cli, tool-restrictions, skills, flows) + `providers/codex.py`.
 3. Pick a tiny safe first PR (item 5 cosmetic, or a docs fix) to learn the flow + CLA + CI.
 4. Then tackle the sandbox/yolo gap (after re-verify + framing decision).
+
+## Pipeline design — "Kai-driven" multi-model dev loop (2026-06-03, brainstorm sketch)
+
+Goal: run our own dev workflow ON TOP OF CAO primitives (handoff/assign/send_message).
+Mirrors the superpowers skill chain, but distributed across CAO agents/harnesses with
+multi-model advisors. **The wheel stays with us (Andrew + Kai)** — other models advise,
+they do NOT vote or co-decide. This is what keeps it from degenerating into a "panel"
+where responsibility is smeared and the output averages to mush.
+
+### The loop
+
+```
+1. CONTEXT  advisors (gemini, codex) gather task context FOR THEIR OWN ANSWERS [read-only]
+            ↕ in parallel: Andrew + Kai talk
+2. SPEC     Kai writes spec.md · advisors advise · WE decide what to accept
+3. PLAN     plan.md written  (Kai for now — see open question)
+4. BUILD    developer (claude_code + native subagents) ← plan.md → code
+5. REVIEW   gemini + codex review → Kai synthesizes BY EVIDENCE (not vote)
+6. E2E      e2e agent runs the test suite
+```
+
+### Roles (4)
+
+| Role | Tools | Job |
+|---|---|---|
+| **kai** | supervisor set + `fs_write` | wheel + brain: brainstorm, write spec.md/plan.md, synthesize |
+| **advisors** (gemini, codex) | read-only (+ sandbox) | gather context→advice in SPEC; review in step 5 |
+| **developer** | code rights (`fs_*`, `execute_bash`) | claude_code + native subagents, implements plan.md |
+| **e2e** | `execute_bash` | runs e2e tests after review |
+
+Maps to superpowers: SPEC=brainstorming, PLAN=writing-plans, BUILD=executing-plans/
+subagent-driven-development, REVIEW=requesting-code-review, E2E=verification-before-completion.
+
+### Decisions locked this session
+
+- **Scope cut (YAGNI):** all primary work on claude; gemini + codex are advisors/reviewers
+  only. Dropped the symmetric "multi-model brainstorm where models question the user
+  directly" — Kai fronts a single channel to Andrew.
+- **Authority:** advisors advise, Andrew+Kai decide. Disagreement = one more argument on
+  the table, not a vote. Synthesis BY EVIDENCE, even with only two reviewers (no ties).
+- **Context stays with advisors.** They gather context as fuel for their own advice; the
+  ADVICE comes back, not the raw context. No shared `context.md` seam needed.
+- **File artifacts are the inter-phase seams.** spec.md / plan.md are durable, full-fidelity
+  handoffs between phases (chat handoff squeezes context to lossy text). This is the
+  concrete reason **kai needs `fs_write`** — load-bearing, not a nicety. Closes the
+  supervisor-can't-write-spec gap from the role discussion.
+- **kai = planner for now.** Concentrating spec+plan+synthesis in one context avoids
+  handoff loss and keeps clear authority. Revisit if it overloads (see open question).
+
+### Open questions (decide on the spot when we build)
+
+- **Delegate plan-writing?** Plan-writing is arguably its OWN task, separable from spec.
+  Maybe a dedicated planner agent, and maybe the **plan itself should be reviewed
+  separately** (advisors review plan.md before BUILD, same as code review in step 5). A
+  bad plan is more expensive than a bad diff — reviewing the plan before execution may be
+  the highest-leverage checkpoint. Default for now: Kai plans, no separate plan review.
+  Watch for: Kai overloaded (spec+plan+synth), or plans that miss things a fresh reviewer
+  would catch.
+- **Advisors sync vs async.** handoff (Kai waits for both, cleaner dialogue, slower) vs
+  assign (advice drips into inbox, faster, arrives out of order). Decide per phase.
+- **Read-only enforcement for advisors/reviewers is HARD-required**, not trust-based —
+  ties directly to Item 2 (sandbox vs --yolo). A "reviewer" that can write is not a
+  reviewer. Resolve Item 2 before relying on this loop for real work.
